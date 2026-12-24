@@ -456,7 +456,14 @@ var HORIZONTAL_CATS = [
            #EXTINF:-1 tvg-logo="https://.../interstellar.jpg" duration="2:49:00",Interstellar (2014)
            gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt
            NEW: SEVERAL subtitle links can follow after more | signs - the CC button cycles them:
-           gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt|https://cache.vdrk.site/v1/vtt/movie/157333/Bangla.vtt */
+           gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt|https://cache.vdrk.site/v1/vtt/movie/157333/Bangla.vtt
+
+         NEW: the subtitle links after | can also be separated by COMMAS - | and , both work:
+           gcdn:movie:56464:1503|https://site/en.vtt,https://site/bn.vtt
+
+         NEW: ANY link type (not only gcdn:) can carry subtitle links after | -
+         direct .m3u8 streams and .mp4 files too:
+           https://site.com/movie/index.m3u8|https://site/en.vtt,https://site/bn.vtt */
 
       // ---------- ICONS (inline SVG, no external icon font) ----------
       var ICONS = {
@@ -1048,6 +1055,123 @@ var HORIZONTAL_CATS = [
         scheduleLogos();
       }
 
+      /* NEW: direct .m3u8 movie links (like the img.hscow.com ones) have no
+         gcdn: segment count, so the duration badge cannot be computed from the
+         link alone. When such a card is built, the manifest is quietly fetched
+         ONCE in the background, all #EXTINF times are added up and the duration
+         badge appears on the card by itself (VOD manifests only - a live stream
+         has no end and no duration).
+         Built for Vewd: ES5 only, XMLHttpRequest (no fetch), at most 2 requests
+         at the same time, 12s timeout, fails silently. */
+      function vodM3u8Url(u) {
+        var v = String(u || "").split("|")[0];
+        if (!/\.m3u8(\?|#|$)/i.test(v)) return false;
+        return !/^(gcdn:|sub:|yt:|gd:|embed:)/i.test(v);
+      }
+
+      function resolveUrl(rel, base) {
+        try { return new URL(rel, base).href; } catch (e) {}
+        if (/^https?:\/\//i.test(rel)) return rel;
+        var root = String(base).split("?")[0].split("#")[0];
+        var cut = root.lastIndexOf("/");
+        return cut === -1 ? rel : root.substring(0, cut + 1) + rel;
+      }
+
+      // adds up every #EXTINF:seconds line; returns {total, ended, variant}
+      function sumExtinf(text) {
+        var lines = String(text || "").split("\n"), total = 0, ended = false, variant = "";
+        for (var i = 0; i < lines.length; i++) {
+          var ln = lines[i].replace(/^\s+|\s+$/g, "");
+          if (ln.indexOf("#EXTINF:") === 0) {
+            var t = parseFloat(ln.substring(8).split(",")[0]);
+            if (!isNaN(t) && t > 0) total += t;
+          } else if (ln.indexOf("#EXT-X-ENDLIST") === 0) {
+            ended = true;
+          } else if (!variant && ln.indexOf("#") !== 0 && /\.m3u8(\?|#|$)/i.test(ln)) {
+            variant = ln;   // master playlist -> first variant
+          }
+        }
+        return { total: total, ended: ended, variant: variant };
+      }
+
+      var durQueue = [], durBusy = 0;
+      function durPump() {
+        while (durBusy < 2 && durQueue.length) {
+          var job = durQueue.shift();
+          durBusy++;
+          fetchM3u8Text(job.url, job.done);
+        }
+      }
+      function durDone() { durBusy--; durPump(); }
+
+      function fetchM3u8Text(url, done) {
+        var xhr = null;
+        try { xhr = new XMLHttpRequest(); } catch (e) { durDone(); return; }
+        var settled = false;
+        var guard = setTimeout(function() {
+          if (!settled) { settled = true; try { xhr.abort(); } catch (e) {} durDone(); }
+        }, 12000);
+        try {
+          xhr.open("GET", url, true);
+          xhr.onreadystatechange = function() {
+            if (settled) return;
+            if (xhr.readyState === 4) {
+              settled = true;
+              clearTimeout(guard);
+              var info = null;
+              if (xhr.status >= 200 && xhr.status < 300) { info = sumExtinf(xhr.responseText); }
+              durDone();
+              done(info, url);
+            }
+          };
+          xhr.send(null);
+        } catch (e) {
+          if (!settled) { settled = true; clearTimeout(guard); durDone(); }
+        }
+      }
+
+      // NEW: the card that is built without a duration asks for it here;
+      // when the answer arrives the badge is put on every built card of the item
+      function fetchVodDuration(item, thumbEl) {
+        if (!item || item._durTried) return;
+        item._durTried = true;   // only ONE attempt per video, ever
+        var base = String(item.url).split("|")[0];
+        durQueue.push({ url: base, done: function(info, fromUrl) {
+          if (info && info.total > 0 && info.ended) {
+            applyDur(item, thumbEl, formatDur(info.total));
+          } else if (info && info.variant) {
+            // master playlist -> read the FIRST variant playlist for the real times
+            durQueue.push({ url: resolveUrl(info.variant, fromUrl), done: function(v) {
+              if (v && v.total > 0 && v.ended) { applyDur(item, thumbEl, formatDur(v.total)); }
+            }});
+            durPump();
+          }
+        }});
+        durPump();
+      }
+
+      function applyDur(item, thumbEl, txt) {
+        if (!txt) return;
+        item.durText = txt;   // cards built later show the badge right away
+        if (thumbEl && !thumbEl._durBadged) {
+          thumbEl._durBadged = true;
+          var b = document.createElement("div");
+          b.className = "dur-badge";
+          b.textContent = txt;
+          thumbEl.appendChild(b);
+        }
+        for (var i = 0; i < cardEls.length; i++) {
+          var c = cardEls[i];
+          if (c && c._item === item && c._thumbEl && !c._thumbEl._durBadged) {
+            c._thumbEl._durBadged = true;
+            var b2 = document.createElement("div");
+            b2.className = "dur-badge";
+            b2.textContent = txt;
+            c._thumbEl.appendChild(b2);
+          }
+        }
+      }
+
       function makeCard(entry) {
         var card = document.createElement("div");
 
@@ -1099,6 +1223,8 @@ var HORIZONTAL_CATS = [
             badge.textContent = item.durText;
             thumb.appendChild(badge);
           }
+          // NEW: direct .m3u8 movie links - read the duration from the manifest quietly
+          else if (vodM3u8Url(item.url)) { fetchVodDuration(item, thumb); }
           card.appendChild(thumb);
           var info = document.createElement("div");
           info.className = "h-info";
@@ -1136,6 +1262,7 @@ var HORIZONTAL_CATS = [
       var gridBuildTarget = -1;   // selection ring asked for this card -> build up to it
       var gridFillAll = false;    // search: quietly build the whole list (small chunks, no freeze)
       var gridChainRunning = false;
+      var pendingActiveUrl = null;  // NEW: active card not built yet -> highlight + scroll after the build
 
       // true while the screen is not yet full of built cards
       function gridNeedsMore() {
@@ -1166,6 +1293,15 @@ var HORIZONTAL_CATS = [
           gridChainRunning = false;
           // the selection ring asked for a card that is now built -> highlight it
           if (gridBuildTarget !== -1 && gridBuildIndex > gridBuildTarget) { gridBuildTarget = -1; setTimeout(updateFocusUI, 60); }
+          // NEW: the active (white) card finished building after a channel wrap
+          // (e.g. the - button from the 1st channel straight to the LAST one) ->
+          // highlight + auto scroll to it now, exactly like before the lazy cards
+          if (pendingActiveUrl) {
+            var pu = pendingActiveUrl; pendingActiveUrl = null;
+            setTimeout(function() {
+              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
+            }, 120);
+          }
         }
         scheduleLogos();
       }
@@ -1263,10 +1399,37 @@ var HORIZONTAL_CATS = [
         };
       }
 
+      // NEW: splits subtitle links that are separated by | OR , into a clean array
+      function splitSubs(txt) {
+        var out = [], parts = String(txt || "").split(/[|,]/);
+        for (var i = 0; i < parts.length; i++) {
+          var one = parts[i].replace(/^\s+|\s+$/g, '');
+          if (one) out.push(one);
+        }
+        return out;
+      }
+
       // Looks at a playlist link and decides how it must be played
       function resolveSource(raw) {
         var u = String(raw || "").replace(/^\s+|\s+$/g, '');
         var m;
+
+        // NEW: ANY link (direct .m3u8 stream, .mp4 file, ...) can carry subtitle
+        // link(s) after a | sign. The subtitle links after the | can be separated
+        // by | OR , (both work). The | part is cut off the video URL so the stream
+        // keeps working, and ONE <track> per subtitle is added (CC button cycles them).
+        //   https://site.com/movie/index.m3u8|https://subs/en.vtt,https://subs/bn.vtt
+        // (gcdn: and sub: links keep their own | handling below.)
+        if (u.indexOf("|") !== -1 && u.indexOf("gcdn:") !== 0 && u.indexOf("sub:") !== 0) {
+          var pipePos = u.indexOf("|");
+          var afterPipe = u.substring(pipePos + 1);
+          if (/\.vtt|\.srt/i.test(afterPipe)) {   // really subtitle link(s), not part of the video URL
+            var pipeResult = resolveSource(u.substring(0, pipePos));
+            var pipeSubs = splitSubs(afterPipe);
+            if (pipeResult && pipeSubs.length) pipeResult.subtitle = pipeSubs;
+            return pipeResult;
+          }
+        }
 
         // short forms
         m = u.match(/^yt:([A-Za-z0-9_-]{11})$/i);
@@ -1281,7 +1444,8 @@ var HORIZONTAL_CATS = [
         // The player adds a <track> element with the subtitle URL so captions show automatically.
         m = u.match(/^sub:(.+?)\|(.+)$/i);
         // NEW: more subtitle links can follow after more | signs (sub:VIDEO|English.vtt|Bangla.vtt)
-        if (m) return { type: "file", src: m[1], subtitle: m[2].split("|") };
+        // NEW: subtitle links after | can be separated by | OR , (both work)
+        if (m) return { type: "file", src: m[1], subtitle: splitSubs(m[2]) };
 
         // gcdn: prefix — generates an HLS manifest on-the-fly for gcdn.jsdzf.ltd .ts segments.
         // The .m3u8 manifest on gcdn.jsdzf.ltd is blocked (403), but individual .ts segments
@@ -1307,7 +1471,8 @@ var HORIZONTAL_CATS = [
             var gResult = { type: "hls", src: gUrl };
             // NEW: optional subtitle URLs after | - ONE link (like before) or SEVERAL links
             // (gcdn:movie:1:2|English.vtt|Bangla.vtt) - the CC button cycles through them.
-            if (m[4]) gResult.subtitle = m[4].split("|");
+            // NEW: subtitle links after | can be separated by | OR , (both work)
+            if (m[4]) { var gSubs = splitSubs(m[4]); if (gSubs.length) gResult.subtitle = gSubs; }
             return gResult;
           } catch (e) {}
         }
@@ -1350,6 +1515,12 @@ var HORIZONTAL_CATS = [
         var name = p.length ? p[p.length - 1] : "";
         name = name.replace(/\.(vtt|srt)$/i, "").replace(/[_-]+/g, " ").replace(/^\s+|\s+$/g, '');
         if (!name) name = "Subtitle";
+        // NEW: common language codes at the END of the filename become real names
+        // ("..._en.vtt" -> "English", "..._bn.vtt" -> "Bangla")
+        var langMap = { en: "English", bn: "Bangla", hi: "Hindi", es: "Spanish", fr: "French", ar: "Arabic", de: "German", id: "Indonesian", pt: "Portuguese", ru: "Russian", tr: "Turkish" };
+        var nameWords = name.toLowerCase().split(" ");
+        var lastWord = nameWords.length ? nameWords[nameWords.length - 1] : "";
+        if (langMap[lastWord]) return langMap[lastWord];
         return name.charAt(0).toUpperCase() + name.substring(1);
       }
 
@@ -1366,7 +1537,7 @@ var HORIZONTAL_CATS = [
             var trk = document.createElement("track");
             trk.kind = "subtitles";
             trk.label = subLabelFromUrl(su);
-            trk.srclang = /bangla|bengali/i.test(su) ? "bn" : "en";
+            trk.srclang = /(bangla|bengali|[_\/.-]bn)([._\/-]|$)/i.test(su) ? "bn" : "en";
             trk.src = su;
             if (first) { trk.setAttribute("default", ""); first = false; }
             corePlayer.appendChild(trk);
@@ -1788,12 +1959,27 @@ var HORIZONTAL_CATS = [
       }
 
       function updateActiveCard(item) {
+        var found = false;
         for (var j = 0; j < cardEls.length; j++) {
           var ci = cardEls[j]._item;   // NEW: series cards have no item and never highlight
           var isActive = ci && ci.url === item.url;
+          if (isActive) found = true;
           var has = cardEls[j].className.indexOf(" active-item") !== -1;
           if (isActive && !has) { cardEls[j].className += " active-item"; ensureVisible(cardEls[j]); }
           else if (!isActive && has) { cardEls[j].className = cardEls[j].className.replace(" active-item", ""); }
+        }
+        // NEW: lazy cards - the active card is NOT built yet (e.g. the - button
+        // wrapped from the 1st channel straight to the LAST one): quietly build
+        // the cards up to it, then highlight + auto scroll to it like before.
+        if (!found && item && item.url) {
+          for (var k = 0; k < gridItems.length; k++) {
+            var ge = gridItems[k];
+            if (ge && ge.kind === "item" && ge.item && ge.item.url === item.url && k >= cardEls.length) {
+              pendingActiveUrl = item.url;
+              ensureCardBuilt(k);
+              break;
+            }
+          }
         }
       }
 
