@@ -707,6 +707,11 @@ var HORIZONTAL_CATS = [
         var items = [];
         var lines = text.split("\n");
         var currentItem = null;
+        var seenUrls = {};   // FIX: same URL listed more than once in the playlist = the SAME
+                             // channel/video twice. Only the FIRST copy is kept, so every
+                             // card is unique -> pressing + / - never jumps back to an
+                             // earlier duplicate (the "double Zee Bangla / Star Jalsha"
+                             // and the instant auto-scroll jump-back are both this).
         for (var i = 0; i < lines.length; i++) {
           var line = lines[i].replace(/^\s+|\s+$/g, '');
           if (line.indexOf("#EXTINF") === 0) {
@@ -728,6 +733,11 @@ var HORIZONTAL_CATS = [
                             durText: durMatch ? parseDurationText(durMatch[1]) : "" };
           } else if (line && line.indexOf("#") !== 0 && currentItem) {
             currentItem.url = line;
+            // FIX (continued): a URL that is already in the list is skipped (the first
+            // copy stays). gcdn: / sub: / embed: links count as their whole line,
+            // so two entries with the same gcdn: / sub: link are one video.
+            if (seenUrls[line]) { currentItem = null; continue; }
+            seenUrls[line] = true;
             // NEW: gcdn links get the duration automatically (every segment is 5.5 seconds)
             if (!currentItem.durText) {
               var gcdnDur = String(currentItem.url).match(/^gcdn:(?:tv|movie):\d+:(\d+)/i);
@@ -1096,14 +1106,34 @@ var HORIZONTAL_CATS = [
       }
 
       var durQueue = [], durBusy = 0;
+      var durHold = 0;   // NEW: while a new channel is starting, duration requests wait
       function durPump() {
-        while (durBusy < 2 && durQueue.length) {
+        // NEW (Vewd): the TV has very few network connections. While a stream is
+        // starting, duration requests wait so the video never has to compete.
+        if (Date.now() < durHold) { if (durQueue.length) { setTimeout(durPump, 600); } return; }
+        // NEW: ONE request at a time (was 2) - much gentler on old TVs
+        while (durBusy < 1 && durQueue.length) {
           var job = durQueue.shift();
           durBusy++;
           fetchM3u8Text(job.url, job.done);
         }
       }
       function durDone() { durBusy--; durPump(); }
+
+      // NEW: leaving a section -> the duration requests still waiting for its
+      // cards are dropped (their cards are gone, and on a TV the never-ending
+      // background requests made section switching and the channel-wrap scroll
+      // feel hangy). _durTried is reset, so a badge that was still waiting is
+      // simply fetched again when that section is opened again. The ONE request
+      // already in flight is left alone - it only caches a number, it harms nothing.
+      function clearDurJobs() {
+        if (!durQueue) return;   // FIX: boot-from-cache runs before the queue is created - nothing to clear yet
+        for (var i = 0; i < durQueue.length; i++) {
+          var it = durQueue[i] && durQueue[i].item;
+          if (it && !it.durText) { it._durTried = false; }
+        }
+        durQueue.length = 0;
+      }
 
       function fetchM3u8Text(url, done) {
         var xhr = null;
@@ -1137,12 +1167,12 @@ var HORIZONTAL_CATS = [
         if (!item || item._durTried) return;
         item._durTried = true;   // only ONE attempt per video, ever
         var base = String(item.url).split("|")[0];
-        durQueue.push({ url: base, done: function(info, fromUrl) {
+        durQueue.push({ url: base, item: item, done: function(info, fromUrl) {
           if (info && info.total > 0 && info.ended) {
             applyDur(item, thumbEl, formatDur(info.total));
           } else if (info && info.variant) {
             // master playlist -> read the FIRST variant playlist for the real times
-            durQueue.push({ url: resolveUrl(info.variant, fromUrl), done: function(v) {
+            durQueue.push({ url: resolveUrl(info.variant, fromUrl), item: item, done: function(v) {
               if (v && v.total > 0 && v.ended) { applyDur(item, thumbEl, formatDur(v.total)); }
             }});
             durPump();
@@ -1225,7 +1255,8 @@ var HORIZONTAL_CATS = [
             thumb.appendChild(badge);
           }
           // NEW: direct .m3u8 movie links - read the duration from the manifest quietly
-          else if (vodM3u8Url(item.url)) { fetchVodDuration(item, thumb); }
+          // NEW (old-TV): the duration is fetched later, only when this card is near the screen
+          else if (vodM3u8Url(item.url)) { card._durFetch = thumb; }
           card.appendChild(thumb);
           var info = document.createElement("div");
           info.className = "h-info";
@@ -1254,15 +1285,14 @@ var HORIZONTAL_CATS = [
         return card;
       }
 
-      /* NEW PERF (Vewd / old TVs): cards are now built LAZILY - only the cards near
-         the screen are created at once, the rest is added quietly in small chunks
-         while you scroll / search / move the selection ring. The page opens fast,
-         the first video starts at once, and switching sections never hangs - even
-         with MANY Gists and tens of thousands of links in the playlist. */
+      /* PERF (Vewd / old TVs): the grid is built in small chunks until every card exists
+         (old-code style) - no big pass ever runs, so nothing freezes, and the wrap target
+         (the LAST channel) is always ready. Logos / durations load for visible cards only. */
       var gridBuildIndex = 0;     // how many gridItems already have their card
       var gridBuildTarget = -1;   // selection ring asked for this card -> build up to it
       var gridFillAll = false;    // search: quietly build the whole list (small chunks, no freeze)
       var gridChainRunning = false;
+      var pendingActiveUrl = null;  // NEW: active card not built yet -> highlight + scroll after the build
 
       // true while the screen is not yet full of built cards
       function gridNeedsMore() {
@@ -1277,7 +1307,7 @@ var HORIZONTAL_CATS = [
         var myGrid = gridToken;
         if (gridBuildIndex >= gridItems.length) { gridChainRunning = false; return; }
         var frag = document.createDocumentFragment();
-        var end = Math.min(gridBuildIndex + CARD_CHUNK, gridItems.length);
+        var end = Math.min(gridBuildIndex + ((gridBuildTarget !== -1) ? CARD_CHUNK * 2 : CARD_CHUNK), gridItems.length);
         for (; gridBuildIndex < end; gridBuildIndex++) {
           var c = makeCard(gridItems[gridBuildIndex]);
           cardEls.push(c);
@@ -1286,13 +1316,32 @@ var HORIZONTAL_CATS = [
         assetGrid.appendChild(frag);
         if (searchInput.value) { filterItems(); }   // new cards must follow the search too
         var more = gridBuildIndex < gridItems.length;
-        var want = gridFillAll || gridNeedsMore() || (gridBuildTarget !== -1 && gridBuildIndex <= gridBuildTarget);
+        // OLD-TV FIX: build the WHOLE grid quietly (old-code style) - the wrap target is always ready
+        var want = true;
         if (more && want) {
-          setTimeout(function() { if (myGrid === gridToken) { gridAddChunk(); } }, 30);
+          // NEW: while a specific card is being waited for (channel wrap / selection
+          // ring) the chain runs fast, so the highlight + auto scroll arrive quickly
+          var step = (gridBuildTarget !== -1) ? 5 : 30;
+          setTimeout(function() { if (myGrid === gridToken) { gridAddChunk(); } }, step);
         } else {
           gridChainRunning = false;
           // the selection ring asked for a card that is now built -> highlight it
           if (gridBuildTarget !== -1 && gridBuildIndex > gridBuildTarget) { gridBuildTarget = -1; setTimeout(updateFocusUI, 60); }
+          // NEW: the active (white) card finished building after a channel wrap
+          // (e.g. the - button from the 1st channel straight to the LAST one) ->
+          // highlight + auto scroll to it now, exactly like before the lazy cards
+          if (pendingActiveUrl) {
+            var pu = pendingActiveUrl; pendingActiveUrl = null;
+            setTimeout(function() {
+              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
+            }, 120);
+            // NEW (Vewd): old TV browsers can need a moment before the positions of
+            // freshly built cards are real - a second, later attempt makes sure the
+            // auto scroll really lands (it does nothing if it already worked)
+            setTimeout(function() {
+              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
+            }, 450);
+          }
         }
         scheduleLogos();
       }
@@ -1312,28 +1361,13 @@ var HORIZONTAL_CATS = [
         gridKick(false);
       }
 
-      // NEW (Vewd): build ALL cards up to the given index in ONE synchronous pass.
-      // Used when the - button wraps from the 1st channel straight to the LAST one:
-      // the highlight + auto scroll happen in the same instant (no background build
-      // chain keeps running afterwards - that chain was the sluggish hang feeling).
-      function buildCardsTo(idx) {
-        if (idx < 0 || idx < cardEls.length || idx >= gridItems.length) return;
-        var end = idx + 1;
-        var frag = document.createDocumentFragment();
-        for (; gridBuildIndex < end; gridBuildIndex++) {
-          var c = makeCard(gridItems[gridBuildIndex]);
-          cardEls.push(c);
-          frag.appendChild(c);
-        }
-        assetGrid.appendChild(frag);
-        if (searchInput.value) { filterItems(); }
-      }
-
       function buildGrid() {
         gridItems = computeGridItems();   // NEW: grid content is decided here (series list / episodes / normal)
         // NEW: movie cards per row (2 = normal, 1 = one long card per row) - MOVIE_COLUMNS in the config
         assetGrid.className = "asset-grid" + (MOVIE_COLUMNS === 1 ? " hcols-1" : "");
         gridToken++;
+        clearDurJobs();          // NEW: the old section's waiting duration requests are dropped
+        pendingActiveUrl = null; // NEW: the old section's pending wrap target is gone with it
         assetGrid.innerHTML = "";
         cardEls = [];
         gridBuildIndex = 0;
@@ -1367,11 +1401,26 @@ var HORIZONTAL_CATS = [
         }
       }
 
+      // NEW (old-TV): duration badges are fetched ONLY for cards near the screen, like the logos
+      function loadVisibleDurations() {
+        var winH = window.innerHeight || document.documentElement.clientHeight || 800;
+        for (var i = 0; i < cardEls.length; i++) {
+          var c = cardEls[i];
+          if (!c._durFetch) continue;
+          if (c.style.display === "none") continue;
+          var r = c.getBoundingClientRect();
+          if (r.top > winH + 300) break;
+          if (r.bottom < -300) continue;
+          var th = c._durFetch; c._durFetch = null;
+          fetchVodDuration(c._item, th);
+        }
+      }
+
       function scheduleLogos() {
         // NEW: scrolled near the end of the built cards -> quietly build the next chunk
         if (gridBuildIndex < gridItems.length && !searchInput.value && (gridNeedsMore() || gridBuildTarget !== -1)) { gridKick(false); }
         if (logoTimer) return;
-        logoTimer = setTimeout(function() { logoTimer = null; loadVisibleLogos(); }, 150);
+        logoTimer = setTimeout(function() { logoTimer = null; loadVisibleLogos(); loadVisibleDurations(); }, 150);
       }
       assetGrid.addEventListener("scroll", scheduleLogos);
       window.addEventListener("scroll", scheduleLogos);
@@ -1996,23 +2045,14 @@ var HORIZONTAL_CATS = [
           else if (!isActive && has) { cardEls[j].className = cardEls[j].className.replace(" active-item", ""); }
         }
         // NEW: lazy cards - the active card is NOT built yet (e.g. the - button
-        // wrapped from the 1st channel straight to the LAST one): build ALL cards
-        // up to it in ONE synchronous pass (no background chain, no chunk delays),
-        // then highlight + auto scroll to it right away - the same instant "fot kore"
-        // jump as before the lazy cards, and nothing keeps building afterwards.
+        // wrapped from the 1st channel straight to the LAST one): quietly build
+        // the cards up to it, then highlight + auto scroll to it like before.
         if (!found && item && item.url) {
           for (var k = 0; k < gridItems.length; k++) {
             var ge = gridItems[k];
             if (ge && ge.kind === "item" && ge.item && ge.item.url === item.url && k >= cardEls.length) {
-              buildCardsTo(k);
-              for (var j2 = 0; j2 < cardEls.length; j2++) {
-                var ci2 = cardEls[j2]._item;
-                if (ci2 && ci2.url === item.url && cardEls[j2].className.indexOf(" active-item") === -1) {
-                  cardEls[j2].className += " active-item";
-                  ensureVisible(cardEls[j2]);
-                }
-              }
-              scheduleLogos();
+              pendingActiveUrl = item.url;
+              ensureCardBuilt(k);
               break;
             }
           }
@@ -2025,6 +2065,7 @@ var HORIZONTAL_CATS = [
         playToken++;
         var myToken = playToken;
         currentAttempt = 0;
+        durHold = Date.now() + 5000;   // NEW: duration requests wait 5s while the new stream starts
 
         updateActiveCard(item);
         showToast(item.name);          // channel name for a few seconds (normal + maximized)
