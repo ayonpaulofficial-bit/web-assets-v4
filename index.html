@@ -505,6 +505,7 @@ var HORIZONTAL_CATS = [
       var playToken = 0;        // every channel switch gets a new token -> old callbacks are ignored
       var gridToken = 0;
       var hlsSubIndex = -1;     // current subtitle track index for cycleSubtitles (-1 = off)
+      var nativeSubIndex = -1;  // NEW: current playlist-subtitle language (sub: / gcdn:...|sub / any |sub link)
       var currentAttempt = 0;
       var hlsWaitTries = 0;       // PERF: how long we already waited for hls.js on this channel
       var bootedFromCache = false; // PERF: true = the saved list was shown at startup
@@ -1262,7 +1263,6 @@ var HORIZONTAL_CATS = [
       var gridBuildTarget = -1;   // selection ring asked for this card -> build up to it
       var gridFillAll = false;    // search: quietly build the whole list (small chunks, no freeze)
       var gridChainRunning = false;
-      var pendingActiveUrl = null;  // NEW: active card not built yet -> highlight + scroll after the build
 
       // true while the screen is not yet full of built cards
       function gridNeedsMore() {
@@ -1293,15 +1293,6 @@ var HORIZONTAL_CATS = [
           gridChainRunning = false;
           // the selection ring asked for a card that is now built -> highlight it
           if (gridBuildTarget !== -1 && gridBuildIndex > gridBuildTarget) { gridBuildTarget = -1; setTimeout(updateFocusUI, 60); }
-          // NEW: the active (white) card finished building after a channel wrap
-          // (e.g. the - button from the 1st channel straight to the LAST one) ->
-          // highlight + auto scroll to it now, exactly like before the lazy cards
-          if (pendingActiveUrl) {
-            var pu = pendingActiveUrl; pendingActiveUrl = null;
-            setTimeout(function() {
-              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
-            }, 120);
-          }
         }
         scheduleLogos();
       }
@@ -1319,6 +1310,23 @@ var HORIZONTAL_CATS = [
         if (idx < 0 || idx < cardEls.length || idx >= gridItems.length) return;
         gridBuildTarget = idx;
         gridKick(false);
+      }
+
+      // NEW (Vewd): build ALL cards up to the given index in ONE synchronous pass.
+      // Used when the - button wraps from the 1st channel straight to the LAST one:
+      // the highlight + auto scroll happen in the same instant (no background build
+      // chain keeps running afterwards - that chain was the sluggish hang feeling).
+      function buildCardsTo(idx) {
+        if (idx < 0 || idx < cardEls.length || idx >= gridItems.length) return;
+        var end = idx + 1;
+        var frag = document.createDocumentFragment();
+        for (; gridBuildIndex < end; gridBuildIndex++) {
+          var c = makeCard(gridItems[gridBuildIndex]);
+          cardEls.push(c);
+          frag.appendChild(c);
+        }
+        assetGrid.appendChild(frag);
+        if (searchInput.value) { filterItems(); }
       }
 
       function buildGrid() {
@@ -1544,6 +1552,7 @@ var HORIZONTAL_CATS = [
           } catch (e) {}
         }
         // show the first language automatically (same as before)
+        nativeSubIndex = 0;   // NEW: the cycle continues from the first language
         setTimeout(function() {
           try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[0].mode = "showing"; } } catch (e) {}
         }, 1000);
@@ -1681,19 +1690,36 @@ var HORIZONTAL_CATS = [
         if (!activeChannel) return;
         if (embedFrame) { showToast("Subtitles not available for this player"); return; }
 
-        // Native <track> subtitles (sub: prefix and gcdn:...|sub) -
-        // NEW: ONE language or SEVERAL languages: 1st -> 2nd -> ... -> OFF -> 1st again
-        if (corePlayer.textTracks && corePlayer.textTracks.length > 0) {
-          var tt = corePlayer.textTracks;
-          var curSub = -1;
-          for (var ti = 0; ti < tt.length; ti++) { if (tt[ti].mode === "showing") { curSub = ti; break; } }
-          var nextSub = curSub + 1;
-          if (nextSub >= tt.length) {
-            for (var tj = 0; tj < tt.length; tj++) { try { tt[tj].mode = "hidden"; } catch (e) {} }
+        // Native <track> subtitles (sub: prefix, gcdn:...|sub, ANY |sub link) -
+        // NEW: ONE language or SEVERAL languages: 1st -> 2nd -> ... -> OFF -> 1st again.
+        // Vewd / old TV browsers often cannot switch between several <track> elements
+        // by changing .mode (the 2nd language never appears). So instead the player
+        // removes ALL track elements and creates ONE new track element for the chosen
+        // language - exactly the mechanism that shows the first language at startup,
+        // which works on every TV.
+        if (activeSource && activeSource.subtitle && activeSource.subtitle.length) {
+          var subs = activeSource.subtitle;
+          var nextSub = nativeSubIndex + 1;
+          // remove ALL current track elements (old language / OFF state)
+          var oldT = corePlayer.querySelectorAll("track");
+          for (var oi = 0; oi < oldT.length; oi++) { try { oldT[oi].parentNode.removeChild(oldT[oi]); } catch (e) {} }
+          if (nextSub >= subs.length) {
+            nativeSubIndex = -1;
             showToast("Subtitles: OFF");
           } else {
-            for (var tk = 0; tk < tt.length; tk++) { try { tt[tk].mode = (tk === nextSub) ? "showing" : "hidden"; } catch (e) {} }
-            showToast("Subtitles: " + (tt[nextSub].label || ("Track " + (nextSub + 1))));
+            nativeSubIndex = nextSub;
+            var trk = document.createElement("track");
+            trk.kind = "subtitles";
+            trk.label = subLabelFromUrl(subs[nextSub]);
+            trk.srclang = /(bangla|bengali|[_\/.-]bn)([._\/-]|$)/i.test(subs[nextSub]) ? "bn" : "en";
+            trk.src = subs[nextSub];
+            trk.setAttribute("default", "");
+            corePlayer.appendChild(trk);
+            try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[corePlayer.textTracks.length - 1].mode = "showing"; } } catch (e) {}
+            setTimeout(function() {
+              try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[corePlayer.textTracks.length - 1].mode = "showing"; } } catch (e) {}
+            }, 800);
+            showToast("Subtitles: " + trk.label);
           }
           return;
         }
@@ -1788,6 +1814,7 @@ var HORIZONTAL_CATS = [
         clearPlaybackTimers();
         removeEmbed();
         hlsSubIndex = -1;       // reset subtitle cycle state for the next channel
+        nativeSubIndex = -1;    // NEW: reset the playlist-subtitle cycle too
         if (hlsPlayer) {
           try { hlsPlayer.destroy(); } catch (e) {}
           hlsPlayer = null;
@@ -1969,14 +1996,23 @@ var HORIZONTAL_CATS = [
           else if (!isActive && has) { cardEls[j].className = cardEls[j].className.replace(" active-item", ""); }
         }
         // NEW: lazy cards - the active card is NOT built yet (e.g. the - button
-        // wrapped from the 1st channel straight to the LAST one): quietly build
-        // the cards up to it, then highlight + auto scroll to it like before.
+        // wrapped from the 1st channel straight to the LAST one): build ALL cards
+        // up to it in ONE synchronous pass (no background chain, no chunk delays),
+        // then highlight + auto scroll to it right away - the same instant "fot kore"
+        // jump as before the lazy cards, and nothing keeps building afterwards.
         if (!found && item && item.url) {
           for (var k = 0; k < gridItems.length; k++) {
             var ge = gridItems[k];
             if (ge && ge.kind === "item" && ge.item && ge.item.url === item.url && k >= cardEls.length) {
-              pendingActiveUrl = item.url;
-              ensureCardBuilt(k);
+              buildCardsTo(k);
+              for (var j2 = 0; j2 < cardEls.length; j2++) {
+                var ci2 = cardEls[j2]._item;
+                if (ci2 && ci2.url === item.url && cardEls[j2].className.indexOf(" active-item") === -1) {
+                  cardEls[j2].className += " active-item";
+                  ensureVisible(cardEls[j2]);
+                }
+              }
+              scheduleLogos();
               break;
             }
           }
