@@ -87,7 +87,7 @@
 
       .item-card.active-item { background: #ffffff !important; border-color: #ffffff !important; opacity: 1 !important; }
       .item-card.active-item span { color: #000000 !important; font-weight: 600 !important; }
-      /* NEW: the logo keeps its REAL colors on the active (white) card - no black silhouette anymore */
+      .item-card.active-item img { -webkit-filter: brightness(0); filter: brightness(0); }
 
       /* --- HORIZONTAL MOVIE CARDS (poster left, name right, duration badge) ---
          MOVIE_COLUMNS (code below) decides the cards per row: 1 = ONE long
@@ -111,7 +111,7 @@
       .item-card.s-card .h-sub { font-size: 14px; margin-top: 10px; color: #888888; }
       .item-card.s-card .h-go { font-size: 30px; color: #888888; margin: 0 10px 0 6px; }
       .h-thumb { width: 33%; min-width: 33%; height: 100%; position: relative; background: #161616; border: 1px solid #222; border-radius: 6px; overflow: hidden; flex-shrink: 0; }
-      .item-card .h-thumb img { max-width: none; max-height: none; width: 100%; height: 100%; object-fit: contain; margin-bottom: 0; display: block; }
+      .item-card .h-thumb img { max-width: none; max-height: none; width: 100%; height: 100%; object-fit: cover; margin-bottom: 0; display: block; }
       .h-info { flex: 1; min-width: 0; padding: 4px 0 4px 12px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; overflow: hidden; }
       .item-card .h-name { font-size: 16px; font-weight: 400; text-align: left; color: #ccc; white-space: normal; width: 100%; display: block; line-height: 1.25; max-height: 75px; overflow: hidden; }
       .item-card .h-sub { font-size: 12px; color: #777; margin-top: 8px; width: 100%; }
@@ -184,8 +184,7 @@
         </div>
 
         <div class="category-container" id="categoryContainer">
-            <button class="cat-btn active" onclick="switchCategory('All', this)">All</button>
-            <button class="cat-btn" onclick="switchCategory('Bangla', this)">Bangla</button>
+            <button class="cat-btn active" onclick="switchCategory('Bangla', this)">Bangla</button>
             <button class="cat-btn" onclick="switchCategory('Sports', this)">Sports</button>
             <button class="cat-btn" onclick="switchCategory('Geography', this)">Geography</button>
             <button class="cat-btn" onclick="switchCategory('Cartoon', this)">Cartoon</button>
@@ -454,16 +453,7 @@ var HORIZONTAL_CATS = [
 
          Example (a movie with poster + duration badge):
            #EXTINF:-1 tvg-logo="https://.../interstellar.jpg" duration="2:49:00",Interstellar (2014)
-           gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt
-           NEW: SEVERAL subtitle links can follow after more | signs - the CC button cycles them:
-           gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt|https://cache.vdrk.site/v1/vtt/movie/157333/Bangla.vtt
-
-         NEW: the subtitle links after | can also be separated by COMMAS - | and , both work:
-           gcdn:movie:56464:1503|https://site/en.vtt,https://site/bn.vtt
-
-         NEW: ANY link type (not only gcdn:) can carry subtitle links after | -
-         direct .m3u8 streams and .mp4 files too:
-           https://site.com/movie/index.m3u8|https://site/en.vtt,https://site/bn.vtt */
+           gcdn:movie:43565:1850|https://cache.vdrk.site/v1/vtt/movie/157333/English.vtt */
 
       // ---------- ICONS (inline SVG, no external icon font) ----------
       var ICONS = {
@@ -505,7 +495,6 @@ var HORIZONTAL_CATS = [
       var playToken = 0;        // every channel switch gets a new token -> old callbacks are ignored
       var gridToken = 0;
       var hlsSubIndex = -1;     // current subtitle track index for cycleSubtitles (-1 = off)
-      var nativeSubIndex = -1;  // NEW: current playlist-subtitle language (sub: / gcdn:...|sub / any |sub link)
       var currentAttempt = 0;
       var hlsWaitTries = 0;       // PERF: how long we already waited for hls.js on this channel
       var bootedFromCache = false; // PERF: true = the saved list was shown at startup
@@ -534,7 +523,7 @@ var HORIZONTAL_CATS = [
       var currentCatIndex = 0;
 
       // NEW: series browsing state
-      var currentCatName = 'All';   // name of the section that is open now
+      var currentCatName = 'Bangla';   // name of the section that is open now
       var currentSeries = null;    // series="..." value that is open now (null = list / normal section)
       var catIsSeries = false;     // true when the open section shows series cards
       var gridItems = [];          // what the grid shows: {kind:"item", item} or {kind:"series", ...}
@@ -707,11 +696,6 @@ var HORIZONTAL_CATS = [
         var items = [];
         var lines = text.split("\n");
         var currentItem = null;
-        var seenUrls = {};   // FIX: same URL listed more than once in the playlist = the SAME
-                             // channel/video twice. Only the FIRST copy is kept, so every
-                             // card is unique -> pressing + / - never jumps back to an
-                             // earlier duplicate (the "double Zee Bangla / Star Jalsha"
-                             // and the instant auto-scroll jump-back are both this).
         for (var i = 0; i < lines.length; i++) {
           var line = lines[i].replace(/^\s+|\s+$/g, '');
           if (line.indexOf("#EXTINF") === 0) {
@@ -733,11 +717,6 @@ var HORIZONTAL_CATS = [
                             durText: durMatch ? parseDurationText(durMatch[1]) : "" };
           } else if (line && line.indexOf("#") !== 0 && currentItem) {
             currentItem.url = line;
-            // FIX (continued): a URL that is already in the list is skipped (the first
-            // copy stays). gcdn: / sub: / embed: links count as their whole line,
-            // so two entries with the same gcdn: / sub: link are one video.
-            if (seenUrls[line]) { currentItem = null; continue; }
-            seenUrls[line] = true;
             // NEW: gcdn links get the duration automatically (every segment is 5.5 seconds)
             if (!currentItem.durText) {
               var gcdnDur = String(currentItem.url).match(/^gcdn:(?:tv|movie):\d+:(\d+)/i);
@@ -758,7 +737,7 @@ var HORIZONTAL_CATS = [
         masterItems = items;
         hideStatus();
         if (!silent) {
-          switchCategory('All', document.querySelector('.cat-btn.active'));
+          switchCategory('Bangla', document.querySelector('.cat-btn.active'));
         } else if (text !== previous) {
           refreshCurrentView();   // the Gist really changed -> quietly rebuild the OPEN view
         }
@@ -917,8 +896,8 @@ var HORIZONTAL_CATS = [
         searchInput.value = "";
         currentGridIndex = 0;
         currentNavState = 'grid';
-        assetGrid.scrollTop = 0;   // NEW: reset scroll BEFORE building (lazy build)
         buildGrid();
+        assetGrid.scrollTop = 0;
         showSeriesHeader();
         showToast(seriesName + "  -  " + episodesOf(seriesName).length + " videos");
         setTimeout(updateFocusUI, 50);
@@ -930,8 +909,8 @@ var HORIZONTAL_CATS = [
         searchInput.value = "";
         currentGridIndex = 0;
         currentNavState = 'grid';
-        assetGrid.scrollTop = 0;   // NEW: reset scroll BEFORE building (lazy build)
         buildGrid();
+        assetGrid.scrollTop = 0;
         hideSeriesHeader();
         showToast("All series");
         setTimeout(updateFocusUI, 50);
@@ -982,13 +961,7 @@ var HORIZONTAL_CATS = [
       function enterFocusedSeries() {
         var idx = 0;
         if (currentNavState === 'grid' && cardEls[currentGridIndex] && currentGridIndex < cardEls.length) { idx = currentGridIndex; }
-        if (!cardEls[idx]) {
-          // NEW: lazy cards - the card is not built yet -> open the item directly
-          var g = gridItems[idx];
-          if (!g) return;
-          if (g.kind === "series") { openSeries(g.name); } else { streamSource(g.item); }
-          return;
-        }
+        if (!cardEls[idx]) return;
         ensureVisible(cardEls[idx]);
         cardEls[idx].click();   // series card -> opens it, single video -> plays it (like before)
       }
@@ -998,13 +971,12 @@ var HORIZONTAL_CATS = [
       //      ends. After moving, open the selected card with the OK button or the
       //      round > button (right of STOP).
       function seriesListStep(step) {
-        if (!gridItems.length) return;
+        if (!cardEls.length) return;
         currentNavState = 'grid';
-        if (currentGridIndex < 0 || currentGridIndex >= gridItems.length) { currentGridIndex = 0; }
-        currentGridIndex = (currentGridIndex + step + gridItems.length) % gridItems.length;
-        ensureCardBuilt(currentGridIndex);   // NEW: lazy cards - build up to the selected card
+        if (currentGridIndex < 0 || currentGridIndex >= cardEls.length) { currentGridIndex = 0; }
+        currentGridIndex = (currentGridIndex + step + cardEls.length) % cardEls.length;
         updateFocusUI();
-        showToast((currentGridIndex + 1) + "/" + gridItems.length + "  -  " + gridName(gridItems[currentGridIndex]));
+        showToast((currentGridIndex + 1) + "/" + cardEls.length + "  -  " + gridName(gridItems[currentGridIndex]));
       }
 
       function switchCategory(categoryName, element) {
@@ -1032,8 +1004,8 @@ var HORIZONTAL_CATS = [
         catIsSeries = (categoryName !== 'All') && (isNamedSeriesCat(categoryName) || hasSeriesItems());
 
         currentGridIndex = 0;
-        assetGrid.scrollTop = 0;   // NEW: reset scroll BEFORE building (lazy build fills only the visible part)
         buildGrid();
+        assetGrid.scrollTop = 0;
         setTimeout(updateFocusUI, 50);
       }
 
@@ -1055,152 +1027,12 @@ var HORIZONTAL_CATS = [
 
       function filterItems() {
         var query = searchInput.value.toLowerCase();
-        // NEW: cards are built lazily - while searching, quietly build the rest in
-        // small background chunks so EVERY match is found (like before, but no freeze)
-        if (query && cardEls.length < gridItems.length) { gridKick(true); }
         for (var i = 0; i < cardEls.length; i++) {
           var show = (cardEls[i]._searchText || "").indexOf(query) !== -1;
           var want = show ? "flex" : "none";
           if (cardEls[i].style.display !== want) { cardEls[i].style.display = want; }
         }
         scheduleLogos();
-      }
-
-      /* NEW: direct .m3u8 movie links (like the img.hscow.com ones) have no
-         gcdn: segment count, so the duration badge cannot be computed from the
-         link alone. When such a card is built, the manifest is quietly fetched
-         ONCE in the background, all #EXTINF times are added up and the duration
-         badge appears on the card by itself (VOD manifests only - a live stream
-         has no end and no duration).
-         Built for Vewd: ES5 only, XMLHttpRequest (no fetch), at most 2 requests
-         at the same time, 12s timeout, fails silently. */
-      function vodM3u8Url(u) {
-        var v = String(u || "").split("|")[0];
-        if (!/\.m3u8(\?|#|$)/i.test(v)) return false;
-        return !/^(gcdn:|sub:|yt:|gd:|embed:)/i.test(v);
-      }
-
-      function resolveUrl(rel, base) {
-        try { return new URL(rel, base).href; } catch (e) {}
-        if (/^https?:\/\//i.test(rel)) return rel;
-        var root = String(base).split("?")[0].split("#")[0];
-        var cut = root.lastIndexOf("/");
-        return cut === -1 ? rel : root.substring(0, cut + 1) + rel;
-      }
-
-      // adds up every #EXTINF:seconds line; returns {total, ended, variant}
-      function sumExtinf(text) {
-        var lines = String(text || "").split("\n"), total = 0, ended = false, variant = "";
-        for (var i = 0; i < lines.length; i++) {
-          var ln = lines[i].replace(/^\s+|\s+$/g, "");
-          if (ln.indexOf("#EXTINF:") === 0) {
-            var t = parseFloat(ln.substring(8).split(",")[0]);
-            if (!isNaN(t) && t > 0) total += t;
-          } else if (ln.indexOf("#EXT-X-ENDLIST") === 0) {
-            ended = true;
-          } else if (!variant && ln.indexOf("#") !== 0 && /\.m3u8(\?|#|$)/i.test(ln)) {
-            variant = ln;   // master playlist -> first variant
-          }
-        }
-        return { total: total, ended: ended, variant: variant };
-      }
-
-      var durQueue = [], durBusy = 0;
-      var durHold = 0;   // NEW: while a new channel is starting, duration requests wait
-      function durPump() {
-        // NEW (Vewd): the TV has very few network connections. While a stream is
-        // starting, duration requests wait so the video never has to compete.
-        if (Date.now() < durHold) { if (durQueue.length) { setTimeout(durPump, 600); } return; }
-        // NEW: ONE request at a time (was 2) - much gentler on old TVs
-        while (durBusy < 1 && durQueue.length) {
-          var job = durQueue.shift();
-          durBusy++;
-          fetchM3u8Text(job.url, job.done);
-        }
-      }
-      function durDone() { durBusy--; durPump(); }
-
-      // NEW: leaving a section -> the duration requests still waiting for its
-      // cards are dropped (their cards are gone, and on a TV the never-ending
-      // background requests made section switching and the channel-wrap scroll
-      // feel hangy). _durTried is reset, so a badge that was still waiting is
-      // simply fetched again when that section is opened again. The ONE request
-      // already in flight is left alone - it only caches a number, it harms nothing.
-      function clearDurJobs() {
-        if (!durQueue) return;   // FIX: boot-from-cache runs before the queue is created - nothing to clear yet
-        for (var i = 0; i < durQueue.length; i++) {
-          var it = durQueue[i] && durQueue[i].item;
-          if (it && !it.durText) { it._durTried = false; }
-        }
-        durQueue.length = 0;
-      }
-
-      function fetchM3u8Text(url, done) {
-        var xhr = null;
-        try { xhr = new XMLHttpRequest(); } catch (e) { durDone(); return; }
-        var settled = false;
-        var guard = setTimeout(function() {
-          if (!settled) { settled = true; try { xhr.abort(); } catch (e) {} durDone(); }
-        }, 12000);
-        try {
-          xhr.open("GET", url, true);
-          xhr.onreadystatechange = function() {
-            if (settled) return;
-            if (xhr.readyState === 4) {
-              settled = true;
-              clearTimeout(guard);
-              var info = null;
-              if (xhr.status >= 200 && xhr.status < 300) { info = sumExtinf(xhr.responseText); }
-              durDone();
-              done(info, url);
-            }
-          };
-          xhr.send(null);
-        } catch (e) {
-          if (!settled) { settled = true; clearTimeout(guard); durDone(); }
-        }
-      }
-
-      // NEW: the card that is built without a duration asks for it here;
-      // when the answer arrives the badge is put on every built card of the item
-      function fetchVodDuration(item, thumbEl) {
-        if (!item || item._durTried) return;
-        item._durTried = true;   // only ONE attempt per video, ever
-        var base = String(item.url).split("|")[0];
-        durQueue.push({ url: base, item: item, done: function(info, fromUrl) {
-          if (info && info.total > 0 && info.ended) {
-            applyDur(item, thumbEl, formatDur(info.total));
-          } else if (info && info.variant) {
-            // master playlist -> read the FIRST variant playlist for the real times
-            durQueue.push({ url: resolveUrl(info.variant, fromUrl), item: item, done: function(v) {
-              if (v && v.total > 0 && v.ended) { applyDur(item, thumbEl, formatDur(v.total)); }
-            }});
-            durPump();
-          }
-        }});
-        durPump();
-      }
-
-      function applyDur(item, thumbEl, txt) {
-        if (!txt) return;
-        item.durText = txt;   // cards built later show the badge right away
-        if (thumbEl && !thumbEl._durBadged) {
-          thumbEl._durBadged = true;
-          var b = document.createElement("div");
-          b.className = "dur-badge";
-          b.textContent = txt;
-          thumbEl.appendChild(b);
-        }
-        for (var i = 0; i < cardEls.length; i++) {
-          var c = cardEls[i];
-          if (c && c._item === item && c._thumbEl && !c._thumbEl._durBadged) {
-            c._thumbEl._durBadged = true;
-            var b2 = document.createElement("div");
-            b2.className = "dur-badge";
-            b2.textContent = txt;
-            c._thumbEl.appendChild(b2);
-          }
-        }
       }
 
       function makeCard(entry) {
@@ -1254,9 +1086,6 @@ var HORIZONTAL_CATS = [
             badge.textContent = item.durText;
             thumb.appendChild(badge);
           }
-          // NEW: direct .m3u8 movie links - read the duration from the manifest quietly
-          // NEW (old-TV): the duration is fetched later, only when this card is near the screen
-          else if (vodM3u8Url(item.url)) { card._durFetch = thumb; }
           card.appendChild(thumb);
           var info = document.createElement("div");
           info.className = "h-info";
@@ -1285,96 +1114,31 @@ var HORIZONTAL_CATS = [
         return card;
       }
 
-      /* PERF (Vewd / old TVs): the grid is built in small chunks until every card exists
-         (old-code style) - no big pass ever runs, so nothing freezes, and the wrap target
-         (the LAST channel) is always ready. Logos / durations load for visible cards only. */
-      var gridBuildIndex = 0;     // how many gridItems already have their card
-      var gridBuildTarget = -1;   // selection ring asked for this card -> build up to it
-      var gridFillAll = false;    // search: quietly build the whole list (small chunks, no freeze)
-      var gridChainRunning = false;
-      var pendingActiveUrl = null;  // NEW: active card not built yet -> highlight + scroll after the build
-
-      // true while the screen is not yet full of built cards
-      function gridNeedsMore() {
-        if (!cardEls.length) return true;
-        var last = cardEls[cardEls.length - 1];
-        if (last.style.display === "none") return true;   // searching - keep the list complete
-        var bottom = last.offsetTop + last.offsetHeight;
-        return bottom < assetGrid.scrollTop + assetGrid.clientHeight + 900;
-      }
-
-      function gridAddChunk() {
-        var myGrid = gridToken;
-        if (gridBuildIndex >= gridItems.length) { gridChainRunning = false; return; }
-        var frag = document.createDocumentFragment();
-        var end = Math.min(gridBuildIndex + ((gridBuildTarget !== -1) ? CARD_CHUNK * 2 : CARD_CHUNK), gridItems.length);
-        for (; gridBuildIndex < end; gridBuildIndex++) {
-          var c = makeCard(gridItems[gridBuildIndex]);
-          cardEls.push(c);
-          frag.appendChild(c);
-        }
-        assetGrid.appendChild(frag);
-        if (searchInput.value) { filterItems(); }   // new cards must follow the search too
-        var more = gridBuildIndex < gridItems.length;
-        // OLD-TV FIX: build the WHOLE grid quietly (old-code style) - the wrap target is always ready
-        var want = true;
-        if (more && want) {
-          // NEW: while a specific card is being waited for (channel wrap / selection
-          // ring) the chain runs fast, so the highlight + auto scroll arrive quickly
-          var step = (gridBuildTarget !== -1) ? 5 : 30;
-          setTimeout(function() { if (myGrid === gridToken) { gridAddChunk(); } }, step);
-        } else {
-          gridChainRunning = false;
-          // the selection ring asked for a card that is now built -> highlight it
-          if (gridBuildTarget !== -1 && gridBuildIndex > gridBuildTarget) { gridBuildTarget = -1; setTimeout(updateFocusUI, 60); }
-          // NEW: the active (white) card finished building after a channel wrap
-          // (e.g. the - button from the 1st channel straight to the LAST one) ->
-          // highlight + auto scroll to it now, exactly like before the lazy cards
-          if (pendingActiveUrl) {
-            var pu = pendingActiveUrl; pendingActiveUrl = null;
-            setTimeout(function() {
-              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
-            }, 120);
-            // NEW (Vewd): old TV browsers can need a moment before the positions of
-            // freshly built cards are real - a second, later attempt makes sure the
-            // auto scroll really lands (it does nothing if it already worked)
-            setTimeout(function() {
-              if (activeChannel && activeChannel.url === pu) { updateActiveCard(activeChannel); }
-            }, 450);
-          }
-        }
-        scheduleLogos();
-      }
-
-      function gridKick(fill) {
-        if (fill) { gridFillAll = true; }
-        if (gridChainRunning) return;
-        gridChainRunning = true;
-        gridAddChunk();
-      }
-
-      // NEW: the selection ring / a number key wants a card that is not built yet
-      //      -> quietly build the cards up to it, then highlight it
-      function ensureCardBuilt(idx) {
-        if (idx < 0 || idx < cardEls.length || idx >= gridItems.length) return;
-        gridBuildTarget = idx;
-        gridKick(false);
-      }
-
       function buildGrid() {
         gridItems = computeGridItems();   // NEW: grid content is decided here (series list / episodes / normal)
         // NEW: movie cards per row (2 = normal, 1 = one long card per row) - MOVIE_COLUMNS in the config
         assetGrid.className = "asset-grid" + (MOVIE_COLUMNS === 1 ? " hcols-1" : "");
         gridToken++;
-        clearDurJobs();          // NEW: the old section's waiting duration requests are dropped
-        pendingActiveUrl = null; // NEW: the old section's pending wrap target is gone with it
+        var myGrid = gridToken;
         assetGrid.innerHTML = "";
         cardEls = [];
-        gridBuildIndex = 0;
-        gridBuildTarget = -1;
-        gridFillAll = false;
-        gridChainRunning = false;
-        gridKick(false);   // builds ONLY the cards near the screen - the rest comes while scrolling
+        var i = 0;
+
+        function addChunk() {
+          if (myGrid !== gridToken) return; // category changed meanwhile
+          var frag = document.createDocumentFragment();
+          var end = Math.min(i + CARD_CHUNK, gridItems.length);
+          for (; i < end; i++) {
+            var c = makeCard(gridItems[i]);
+            cardEls.push(c);
+            frag.appendChild(c);
+          }
+          assetGrid.appendChild(frag);
+          if (i < gridItems.length) { setTimeout(addChunk, 30); }
+          else { if (searchInput.value) filterItems(); }
+          scheduleLogos();
+        }
+        addChunk();
 
         if (initialLoad && displayItems.length > 0) {
           initialLoad = false;
@@ -1401,26 +1165,9 @@ var HORIZONTAL_CATS = [
         }
       }
 
-      // NEW (old-TV): duration badges are fetched ONLY for cards near the screen, like the logos
-      function loadVisibleDurations() {
-        var winH = window.innerHeight || document.documentElement.clientHeight || 800;
-        for (var i = 0; i < cardEls.length; i++) {
-          var c = cardEls[i];
-          if (!c._durFetch) continue;
-          if (c.style.display === "none") continue;
-          var r = c.getBoundingClientRect();
-          if (r.top > winH + 300) break;
-          if (r.bottom < -300) continue;
-          var th = c._durFetch; c._durFetch = null;
-          fetchVodDuration(c._item, th);
-        }
-      }
-
       function scheduleLogos() {
-        // NEW: scrolled near the end of the built cards -> quietly build the next chunk
-        if (gridBuildIndex < gridItems.length && !searchInput.value && (gridNeedsMore() || gridBuildTarget !== -1)) { gridKick(false); }
         if (logoTimer) return;
-        logoTimer = setTimeout(function() { logoTimer = null; loadVisibleLogos(); loadVisibleDurations(); }, 150);
+        logoTimer = setTimeout(function() { logoTimer = null; loadVisibleLogos(); }, 150);
       }
       assetGrid.addEventListener("scroll", scheduleLogos);
       window.addEventListener("scroll", scheduleLogos);
@@ -1444,7 +1191,7 @@ var HORIZONTAL_CATS = [
             o = "&origin=" + encodeURIComponent(window.location.origin || (window.location.protocol + "//" + window.location.host));
           }
         } catch (e) {}
-        // enablejsapi=1 lets the remote's Pause / 10-second buttons control the YouTube player
+        // enablejsapi=1 lets the remote's Pause / 5-second buttons control the YouTube player
         return "https://www.youtube.com/embed/" + id + "?autoplay=1&rel=0&playsinline=1&controls=1&fs=1&iv_load_policy=3&enablejsapi=1" + o;
       }
 
@@ -1456,37 +1203,10 @@ var HORIZONTAL_CATS = [
         };
       }
 
-      // NEW: splits subtitle links that are separated by | OR , into a clean array
-      function splitSubs(txt) {
-        var out = [], parts = String(txt || "").split(/[|,]/);
-        for (var i = 0; i < parts.length; i++) {
-          var one = parts[i].replace(/^\s+|\s+$/g, '');
-          if (one) out.push(one);
-        }
-        return out;
-      }
-
       // Looks at a playlist link and decides how it must be played
       function resolveSource(raw) {
         var u = String(raw || "").replace(/^\s+|\s+$/g, '');
         var m;
-
-        // NEW: ANY link (direct .m3u8 stream, .mp4 file, ...) can carry subtitle
-        // link(s) after a | sign. The subtitle links after the | can be separated
-        // by | OR , (both work). The | part is cut off the video URL so the stream
-        // keeps working, and ONE <track> per subtitle is added (CC button cycles them).
-        //   https://site.com/movie/index.m3u8|https://subs/en.vtt,https://subs/bn.vtt
-        // (gcdn: and sub: links keep their own | handling below.)
-        if (u.indexOf("|") !== -1 && u.indexOf("gcdn:") !== 0 && u.indexOf("sub:") !== 0) {
-          var pipePos = u.indexOf("|");
-          var afterPipe = u.substring(pipePos + 1);
-          if (/\.vtt|\.srt/i.test(afterPipe)) {   // really subtitle link(s), not part of the video URL
-            var pipeResult = resolveSource(u.substring(0, pipePos));
-            var pipeSubs = splitSubs(afterPipe);
-            if (pipeResult && pipeSubs.length) pipeResult.subtitle = pipeSubs;
-            return pipeResult;
-          }
-        }
 
         // short forms
         m = u.match(/^yt:([A-Za-z0-9_-]{11})$/i);
@@ -1500,9 +1220,7 @@ var HORIZONTAL_CATS = [
         // Format: sub:VIDEO_URL|SUBTITLE_URL
         // The player adds a <track> element with the subtitle URL so captions show automatically.
         m = u.match(/^sub:(.+?)\|(.+)$/i);
-        // NEW: more subtitle links can follow after more | signs (sub:VIDEO|English.vtt|Bangla.vtt)
-        // NEW: subtitle links after | can be separated by | OR , (both work)
-        if (m) return { type: "file", src: m[1], subtitle: splitSubs(m[2]) };
+        if (m) return { type: "file", src: m[1], subtitle: m[2] };
 
         // gcdn: prefix — generates an HLS manifest on-the-fly for gcdn.jsdzf.ltd .ts segments.
         // The .m3u8 manifest on gcdn.jsdzf.ltd is blocked (403), but individual .ts segments
@@ -1526,10 +1244,7 @@ var HORIZONTAL_CATS = [
             var gBlob = new Blob([gLines.join("\n") + "\n"], { type: "application/vnd.apple.mpegurl" });
             var gUrl = URL.createObjectURL(gBlob);
             var gResult = { type: "hls", src: gUrl };
-            // NEW: optional subtitle URLs after | - ONE link (like before) or SEVERAL links
-            // (gcdn:movie:1:2|English.vtt|Bangla.vtt) - the CC button cycles through them.
-            // NEW: subtitle links after | can be separated by | OR , (both work)
-            if (m[4]) { var gSubs = splitSubs(m[4]); if (gSubs.length) gResult.subtitle = gSubs; }
+            if (m[4]) gResult.subtitle = m[4];  // optional subtitle URL after |
             return gResult;
           } catch (e) {}
         }
@@ -1548,6 +1263,19 @@ var HORIZONTAL_CATS = [
         m = u.match(/dailymotion\.com\/(?:embed\/)?video\/([A-Za-z0-9]+)/);
         if (m) return { type: "embed", src: "https://www.dailymotion.com/embed/video/" + m[1] + "?autoplay=1" };
 
+        // NEW: any other link with |SUBTITLE_URL at the end (e.g. .../index.m3u8|https://site/en.vtt)
+        // -> the stream part is resolved normally and the subtitle is attached to it
+        if (u.indexOf("|") !== -1) {
+          var ps = u.split("|");
+          if (ps.length === 2 && ps[0] && ps[1]) {
+            var psRes = resolveSource(ps[0]);
+            if (psRes && psRes.type !== "unsupported" && psRes.type !== "embed") {
+              if (!psRes.subtitle) { psRes.subtitle = ps[1]; }
+              return psRes;
+            }
+          }
+        }
+
         // others
         if (/\.mpd(\?|$)/i.test(u)) return { type: "unsupported" };
         if (/m3u8/i.test(u)) return { type: "hls", src: u };
@@ -1563,48 +1291,6 @@ var HORIZONTAL_CATS = [
         }
 
         return { type: "hls", src: u };   // normal live stream (as before)
-      }
-
-      // ---------- NEW: MULTI SUBTITLES (gcdn:...|English.vtt|Bangla.vtt) ----------
-      // subtitle URL -> readable label (".../English.vtt" -> "English", ".../Bangla.vtt" -> "Bangla")
-      function subLabelFromUrl(u) {
-        var p = String(u || "").split("?")[0].split("#")[0].split("/");
-        var name = p.length ? p[p.length - 1] : "";
-        name = name.replace(/\.(vtt|srt)$/i, "").replace(/[_-]+/g, " ").replace(/^\s+|\s+$/g, '');
-        if (!name) name = "Subtitle";
-        // NEW: common language codes at the END of the filename become real names
-        // ("..._en.vtt" -> "English", "..._bn.vtt" -> "Bangla")
-        var langMap = { en: "English", bn: "Bangla", hi: "Hindi", es: "Spanish", fr: "French", ar: "Arabic", de: "German", id: "Indonesian", pt: "Portuguese", ru: "Russian", tr: "Turkish" };
-        var nameWords = name.toLowerCase().split(" ");
-        var lastWord = nameWords.length ? nameWords[nameWords.length - 1] : "";
-        if (langMap[lastWord]) return langMap[lastWord];
-        return name.charAt(0).toUpperCase() + name.substring(1);
-      }
-
-      // Adds ONE <track> element per subtitle URL. The FIRST language is ON by default
-      // (exactly like before with a single subtitle). The CC / cycleSubtitle button
-      // then switches: 1st language -> 2nd -> ... -> OFF -> 1st again.
-      function addSubtitleTracks(sub) {
-        var list = Object.prototype.toString.call(sub) === "[object Array]" ? sub : [sub];
-        var first = true;
-        for (var i = 0; i < list.length; i++) {
-          var su = String(list[i] || "").replace(/^\s+|\s+$/g, '');
-          if (!su) continue;
-          try {
-            var trk = document.createElement("track");
-            trk.kind = "subtitles";
-            trk.label = subLabelFromUrl(su);
-            trk.srclang = /(bangla|bengali|[_\/.-]bn)([._\/-]|$)/i.test(su) ? "bn" : "en";
-            trk.src = su;
-            if (first) { trk.setAttribute("default", ""); first = false; }
-            corePlayer.appendChild(trk);
-          } catch (e) {}
-        }
-        // show the first language automatically (same as before)
-        nativeSubIndex = 0;   // NEW: the cycle continues from the first language
-        setTimeout(function() {
-          try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[0].mode = "showing"; } } catch (e) {}
-        }, 1000);
       }
 
       function removeEmbed() {
@@ -1730,45 +1416,23 @@ var HORIZONTAL_CATS = [
         showToast(dir < 0 ? "-10s" : "+10s");
       }
 
-      // ---------- SUBTITLE CYCLE ----------
+      // ---------- SUBTITLE CYCLE (HLS streams only) ----------
       // Press the cycleSubtitle button: 1st language -> 2nd -> ... -> OFF -> 1st again.
-      // Works for HLS streams (hls.js subtitle tracks) AND for the playlist's own
-      // subtitle links (sub: prefix, gcdn:...|English.vtt|Bangla.vtt - one or several).
+      // Works only when hls.js is playing (m3u8 streams that contain subtitle tracks).
       // For YouTube / Drive / embeds -> "No subtitles available".
       function cycleSubtitles() {
         if (!activeChannel) return;
         if (embedFrame) { showToast("Subtitles not available for this player"); return; }
 
-        // Native <track> subtitles (sub: prefix, gcdn:...|sub, ANY |sub link) -
-        // NEW: ONE language or SEVERAL languages: 1st -> 2nd -> ... -> OFF -> 1st again.
-        // Vewd / old TV browsers often cannot switch between several <track> elements
-        // by changing .mode (the 2nd language never appears). So instead the player
-        // removes ALL track elements and creates ONE new track element for the chosen
-        // language - exactly the mechanism that shows the first language at startup,
-        // which works on every TV.
-        if (activeSource && activeSource.subtitle && activeSource.subtitle.length) {
-          var subs = activeSource.subtitle;
-          var nextSub = nativeSubIndex + 1;
-          // remove ALL current track elements (old language / OFF state)
-          var oldT = corePlayer.querySelectorAll("track");
-          for (var oi = 0; oi < oldT.length; oi++) { try { oldT[oi].parentNode.removeChild(oldT[oi]); } catch (e) {} }
-          if (nextSub >= subs.length) {
-            nativeSubIndex = -1;
+        // Native <track> subtitles — toggle on/off (works for both sub: prefix and gcdn:...|sub)
+        if (corePlayer.textTracks && corePlayer.textTracks.length > 0) {
+          var nt = corePlayer.textTracks[0];
+          if (nt.mode === "showing") {
+            nt.mode = "hidden";
             showToast("Subtitles: OFF");
           } else {
-            nativeSubIndex = nextSub;
-            var trk = document.createElement("track");
-            trk.kind = "subtitles";
-            trk.label = subLabelFromUrl(subs[nextSub]);
-            trk.srclang = /(bangla|bengali|[_\/.-]bn)([._\/-]|$)/i.test(subs[nextSub]) ? "bn" : "en";
-            trk.src = subs[nextSub];
-            trk.setAttribute("default", "");
-            corePlayer.appendChild(trk);
-            try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[corePlayer.textTracks.length - 1].mode = "showing"; } } catch (e) {}
-            setTimeout(function() {
-              try { if (corePlayer.textTracks.length > 0) { corePlayer.textTracks[corePlayer.textTracks.length - 1].mode = "showing"; } } catch (e) {}
-            }, 800);
-            showToast("Subtitles: " + trk.label);
+            nt.mode = "showing";
+            showToast("Subtitles: " + (nt.label || "English"));
           }
           return;
         }
@@ -1863,7 +1527,6 @@ var HORIZONTAL_CATS = [
         clearPlaybackTimers();
         removeEmbed();
         hlsSubIndex = -1;       // reset subtitle cycle state for the next channel
-        nativeSubIndex = -1;    // NEW: reset the playlist-subtitle cycle too
         if (hlsPlayer) {
           try { hlsPlayer.destroy(); } catch (e) {}
           hlsPlayer = null;
@@ -1978,9 +1641,17 @@ var HORIZONTAL_CATS = [
         try {
           if (src.type === "file") {
             // normal video file (.mp4 etc.) -> the browser's own player
-            // If the source has subtitle URL(s) (sub: prefix), add ONE <track> per language
+            // If the source has a subtitle URL (sub: prefix), add a <track> element
             if (src.subtitle) {
-              try { addSubtitleTracks(src.subtitle); } catch(e) {}
+              try {
+                var trk = document.createElement("track");
+                trk.kind = "subtitles";
+                trk.label = "English";
+                trk.srclang = "en";
+                trk.src = src.subtitle;
+                trk.setAttribute("default", "");
+                corePlayer.appendChild(trk);
+              } catch(e) {}
             }
             corePlayer.src = targetUrl;
             try { corePlayer.load(); } catch (e) {}
@@ -1998,13 +1669,26 @@ var HORIZONTAL_CATS = [
               // forces the browser to display the captions.
               if (src.subtitle) {
                 try {
-                  // Remove old tracks first, then add ONE track per subtitle language
-                  // (gcdn:...|English.vtt|Bangla.vtt -> two CC languages, cycled with the CC button)
+                  // Remove old tracks first
                   var oldT = corePlayer.querySelectorAll("track");
                   for (var oi = 0; oi < oldT.length; oi++) {
                     try { oldT[oi].parentNode.removeChild(oldT[oi]); } catch(e2) {}
                   }
-                  addSubtitleTracks(src.subtitle);
+                  var htrk = document.createElement("track");
+                  htrk.kind = "subtitles";
+                  htrk.label = "English";
+                  htrk.srclang = "en";
+                  htrk.src = src.subtitle;
+                  htrk.default = true;
+                  corePlayer.appendChild(htrk);
+                  // Force the track to show after a short delay (browser needs time to load the VTT)
+                  setTimeout(function() {
+                    try {
+                      if (corePlayer.textTracks.length > 0) {
+                        corePlayer.textTracks[0].mode = "showing";
+                      }
+                    } catch(e3) {}
+                  }, 1000);
                 } catch(e) {}
               }
               tryPlay();
@@ -2035,27 +1719,12 @@ var HORIZONTAL_CATS = [
       }
 
       function updateActiveCard(item) {
-        var found = false;
         for (var j = 0; j < cardEls.length; j++) {
           var ci = cardEls[j]._item;   // NEW: series cards have no item and never highlight
           var isActive = ci && ci.url === item.url;
-          if (isActive) found = true;
           var has = cardEls[j].className.indexOf(" active-item") !== -1;
           if (isActive && !has) { cardEls[j].className += " active-item"; ensureVisible(cardEls[j]); }
           else if (!isActive && has) { cardEls[j].className = cardEls[j].className.replace(" active-item", ""); }
-        }
-        // NEW: lazy cards - the active card is NOT built yet (e.g. the - button
-        // wrapped from the 1st channel straight to the LAST one): quietly build
-        // the cards up to it, then highlight + auto scroll to it like before.
-        if (!found && item && item.url) {
-          for (var k = 0; k < gridItems.length; k++) {
-            var ge = gridItems[k];
-            if (ge && ge.kind === "item" && ge.item && ge.item.url === item.url && k >= cardEls.length) {
-              pendingActiveUrl = item.url;
-              ensureCardBuilt(k);
-              break;
-            }
-          }
         }
       }
 
@@ -2065,7 +1734,6 @@ var HORIZONTAL_CATS = [
         playToken++;
         var myToken = playToken;
         currentAttempt = 0;
-        durHold = Date.now() + 5000;   // NEW: duration requests wait 5s while the new stream starts
 
         updateActiveCard(item);
         showToast(item.name);          // channel name for a few seconds (normal + maximized)
@@ -2293,13 +1961,7 @@ var HORIZONTAL_CATS = [
         for (var i = currentGridIndex + 1; i < cardEls.length; i++) {
           if (cardEls[i].offsetTop > top + 4) { currentGridIndex = i; updateFocusUI(); return; }
         }
-        if (currentGridIndex < cardEls.length - 1) { currentGridIndex = cardEls.length - 1; updateFocusUI(); return; }
-        // NEW: more cards exist below but are not built yet -> build them and keep going
-        if (cardEls.length < gridItems.length) {
-          currentGridIndex = cardEls.length;
-          ensureCardBuilt(currentGridIndex);
-          updateFocusUI();
-        }
+        if (currentGridIndex < cardEls.length - 1) { currentGridIndex = cardEls.length - 1; updateFocusUI(); }
       }
 
       function gridMoveUp() {
@@ -2329,7 +1991,6 @@ var HORIZONTAL_CATS = [
               centerCategoryButton(catBtns[currentCatIndex]);
             }
           } else if (currentNavState === 'grid') {
-            if (currentGridIndex >= cardEls.length && currentGridIndex < gridItems.length) { ensureCardBuilt(currentGridIndex); }
             if (cardEls[currentGridIndex]) {
               cardEls[currentGridIndex].classList.add('focused-item');
               ensureVisible(cardEls[currentGridIndex]);
@@ -2380,7 +2041,7 @@ var HORIZONTAL_CATS = [
         //   series list      ->  round > button (next track) opens the SELECTED series card
         //                       (the OK button opens it too - that is the main way)
         //   inside a series ->  round < button (prev track) / TV BACK goes back to the list,
-        //                       round > button keeps its 10-second-forward seek job
+        //                       round > button keeps its 5-second-forward seek job
         if (catIsSeries && !currentSeries && keyMatches(key, e, "seriesEnter")) {
           e.preventDefault();
           if (!e.repeat) { enterFocusedSeries(); }
@@ -2393,7 +2054,7 @@ var HORIZONTAL_CATS = [
         }
         if (catIsSeries && currentSeries && keyMatches(key, e, "seriesEnter")) {
           e.preventDefault();
-          seekBy(1);   // repeat allowed, so holding it skips 10s again and again
+          seekBy(1);   // repeat allowed, so holding it skips 5s again and again
           return;
         }
 
@@ -2401,7 +2062,7 @@ var HORIZONTAL_CATS = [
         if (keyMatches(key, e, "catPrev")) { e.preventDefault(); changeSection(-1); return; }
         if (keyMatches(key, e, "catNext")) { e.preventDefault(); changeSection(1); return; }
 
-        // Pause button: pause / play.  |<< and >>| buttons: 5 seconds back / forward
+        // Pause button: pause / play.  |<< and >>| buttons: 10 seconds back / forward
         if (keyMatches(key, e, "pause")) { e.preventDefault(); if (!e.repeat) { togglePause(); } return; }
         if (keyMatches(key, e, "play")) { e.preventDefault(); togglePause("play"); return; }
         if (keyMatches(key, e, "seekBack")) { e.preventDefault(); seekBy(-1); return; }
